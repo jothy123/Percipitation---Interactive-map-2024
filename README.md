@@ -1,4 +1,4 @@
-Here is a clean **README.md** you can use for GitHub for your precipitation mapping project, based on your script. 
+
 
 ````markdown
 # Global Monthly Precipitation Analysis (2024)
