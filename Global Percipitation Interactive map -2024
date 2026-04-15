@@ -1,0 +1,432 @@
+import os
+import glob
+import calendar
+import numpy as np
+import rasterio
+import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.offsetbox import OffsetImage, AnnotationBbox
+from matplotlib.patches import Rectangle, FancyBboxPatch
+from rasterio.plot import plotting_extent
+from PIL import Image, ImageDraw, ImageFont
+from datetime import datetime
+
+import cartopy.crs as ccrs
+import cartopy.feature as cfeature
+from cartopy.mpl.gridliner import LONGITUDE_FORMATTER, LATITUDE_FORMATTER
+
+# ==============================
+# USER SETTINGS
+# ==============================
+INPUT_FOLDER = r"F:\NP\water use\Water use\ETo\wc2.1_cruts4.09_2.5m_prec_2024 - Monthly basic"
+OUTPUT_GIF = r"F:\NP\global_monthly_precipitation_2024_publication_enhanced.gif"
+
+FRAME_DURATION = 1000   # 1 second per frame
+
+TITLE_TEXT = "Global Monthly Precipitation Analysis"
+SUBTITLE_TEXT = "2024"
+HIGHLIGHT_COLOR = "#123b7a"
+DOT_COLOR = "#ff4444"
+ACCENT_COLOR = "#2d5aa6"
+
+# North arrow image path
+NORTH_ARROW_PATH = r"F:\NP\water use\203c76a5-db27-4fa1-9bf4-4f8dac9b33d3.png"
+
+# ==============================
+# ENHANCED RAINFALL COLORMAP
+# ==============================
+# More vibrant and scientifically accurate colormap
+rain_colors = [
+    "#ffffff",  # White (very low)
+    "#e0f3ff",  # Very light blue
+    "#b3d9ff",  # Light blue
+    "#66b3ff",  # Blue
+    "#3399ff",  # Medium blue
+    "#0066cc",  # Dark blue
+    "#006600",  # Green
+    "#33cc33",  # Light green
+    "#ffff00",  # Yellow
+    "#ffcc00",  # Orange-yellow
+    "#ff9900",  # Orange
+    "#ff6600",  # Dark orange
+    "#cc0000",  # Red
+    "#990033",  # Dark red
+    "#660066"   # Purple (extreme)
+]
+rain_cmap = LinearSegmentedColormap.from_list("rainfall_map", rain_colors, N=256)
+
+# ==============================
+# LOAD FILES
+# ==============================
+tif_files = sorted(glob.glob(os.path.join(INPUT_FOLDER, "*.tif")))
+
+if not tif_files:
+    raise FileNotFoundError(f"No GeoTIFF files found in: {INPUT_FOLDER}")
+
+frames = []
+all_values = []
+monthly_stats = []
+
+# ==============================
+# HELPERS
+# ==============================
+def get_month_name_from_filename(filepath):
+    name = os.path.splitext(os.path.basename(filepath))[0]
+    try:
+        month_num = int(name[-2:])
+        return calendar.month_name[month_num]
+    except Exception:
+        return name
+
+
+def add_north_arrow_to_figure(fig, image_path, xy=(0.92, 0.88), zoom=0.15):
+    if not os.path.exists(image_path):
+        print(f"Warning: North arrow image not found: {image_path}")
+        return
+
+    arrow_img = Image.open(image_path).convert("RGBA")
+    arrow_arr = np.array(arrow_img)
+
+    imagebox = OffsetImage(arrow_arr, zoom=zoom)
+    ab = AnnotationBbox(
+        imagebox,
+        xy,
+        xycoords="figure fraction",
+        frameon=False,
+        box_alignment=(0.5, 0.5)
+    )
+    fig.add_artist(ab)
+
+
+def add_enhanced_title(fig, ax, month_name, month_num, total_months=12):
+    """Add enhanced title with background and styling"""
+    # Main title with background box
+    title_box = FancyBboxPatch(
+        (0.05, 0.93), 0.90, 0.06,
+        boxstyle="round,pad=0.01",
+        transform=fig.transFigure,
+        facecolor='white',
+        edgecolor=ACCENT_COLOR,
+        linewidth=2,
+        alpha=0.95,
+        zorder=100
+    )
+    fig.add_artist(title_box)
+    
+    fig.text(
+        0.50, 0.965,
+        TITLE_TEXT,
+        ha="center",
+        va="center",
+        fontsize=32,
+        fontweight="bold",
+        color=ACCENT_COLOR,
+        transform=fig.transFigure,
+        zorder=101
+    )
+    
+    fig.text(
+        0.50, 0.940,
+        SUBTITLE_TEXT,
+        ha="center",
+        va="center",
+        fontsize=18,
+        fontweight="normal",
+        color="#666666",
+        transform=fig.transFigure,
+        zorder=101
+    )
+
+
+def add_stats_panel(fig, data, month_name, month_num, total_months=12):
+    """Add statistics panel with key metrics"""
+    valid_data = data[np.isfinite(data)]
+    
+    if valid_data.size > 0:
+        mean_val = np.mean(valid_data)
+        median_val = np.median(valid_data)
+        std_val = np.std(valid_data)
+        total_val = np.sum(valid_data)
+    else:
+        mean_val = median_val = std_val = total_val = 0
+    
+    # Stats panel background
+    stats_box = FancyBboxPatch(
+        (0.02, 0.02), 0.20, 0.18,
+        boxstyle="round,pad=0.008",
+        transform=fig.transFigure,
+        facecolor='white',
+        edgecolor=ACCENT_COLOR,
+        linewidth=2,
+        alpha=0.95,
+        zorder=100
+    )
+    fig.add_artist(stats_box)
+    
+    # Month indicator
+    fig.text(
+        0.12, 0.175,
+        month_name.upper(),
+        ha="center",
+        va="center",
+        fontsize=20,
+        fontweight="bold",
+        color=HIGHLIGHT_COLOR,
+        transform=fig.transFigure,
+        zorder=101
+    )
+    
+    # Month counter
+    fig.text(
+        0.12, 0.150,
+        f"Month {month_num} of {total_months}",
+        ha="center",
+        va="center",
+        fontsize=11,
+        color="#666666",
+        transform=fig.transFigure,
+        zorder=101
+    )
+    
+    # Statistics
+    stats_text = f"""Mean: {mean_val:.1f} mm
+Median: {median_val:.1f} mm
+Std Dev: {std_val:.1f} mm"""
+    
+    fig.text(
+        0.12, 0.08,
+        stats_text,
+        ha="center",
+        va="center",
+        fontsize=10,
+        color="#333333",
+        family="monospace",
+        transform=fig.transFigure,
+        zorder=101,
+        linespacing=1.6
+    )
+
+
+def add_watermark(fig):
+    """Add subtle watermark/attribution"""
+    fig.text(
+        0.98, 0.01,
+        "Created with Python • Data: WorldClim 2.1",
+        ha="right",
+        va="bottom",
+        fontsize=8,
+        color="#999999",
+        style="italic",
+        transform=fig.transFigure,
+        zorder=101
+    )
+
+
+# ==============================
+# FIRST PASS: GLOBAL MIN/MAX
+# ==============================
+print("Analyzing data range across all months...")
+for tif in tif_files:
+    with rasterio.open(tif) as src:
+        data = src.read(1).astype(np.float32)
+
+        if src.nodata is not None:
+            data[data == src.nodata] = np.nan
+
+        data[data < 0] = np.nan
+        valid = data[np.isfinite(data)]
+
+        if valid.size > 0:
+            all_values.append(valid)
+
+if not all_values:
+    raise ValueError("No valid precipitation values found.")
+
+stacked = np.concatenate(all_values)
+vmin = 0  # Start at zero for precipitation
+vmax = np.nanpercentile(stacked, 99)  # Use 99th percentile to avoid extreme outliers
+
+print(f"Global range: {vmin:.2f} to {vmax:.2f} mm")
+
+# ==============================
+# CREATE FRAMES
+# ==============================
+temp_png = "temp_frame.png"
+
+for idx, tif in enumerate(tif_files, 1):
+    print(f"Processing: {tif} ({idx}/{len(tif_files)})")
+
+    with rasterio.open(tif) as src:
+        data = src.read(1).astype(np.float32)
+        transform = src.transform
+
+        if src.nodata is not None:
+            data[data == src.nodata] = np.nan
+
+        data[data < 0] = np.nan
+        extent = plotting_extent(src)
+
+    month_name = get_month_name_from_filename(tif)
+
+    # Find maximum precipitation location
+    if np.isfinite(data).any():
+        max_value = float(np.nanmax(data))
+        max_row, max_col = np.unravel_index(np.nanargmax(data), data.shape)
+        max_x, max_y = rasterio.transform.xy(transform, max_row, max_col, offset="center")
+    else:
+        max_value = np.nan
+        max_x, max_y = None, None
+
+    # Create figure with enhanced styling
+    fig = plt.figure(figsize=(18, 10), facecolor="#f8f8f8")
+    ax = plt.axes(projection=ccrs.PlateCarree())
+    ax.set_facecolor("#f0f0f0")
+    ax.set_extent([-180, 180, -60, 85], crs=ccrs.PlateCarree())
+
+    # Add precipitation data
+    im = ax.imshow(
+        data,
+        origin="upper",
+        extent=extent,
+        transform=ccrs.PlateCarree(),
+        cmap=rain_cmap,
+        vmin=vmin,
+        vmax=vmax,
+        interpolation="bilinear",  # Smoother interpolation
+        zorder=1,
+        alpha=0.95
+    )
+
+    # Add map features with refined styling
+    ax.add_feature(cfeature.OCEAN, facecolor="#e6f2ff", zorder=0)
+    ax.add_feature(cfeature.LAND, facecolor="#f5f5f5", edgecolor="none", zorder=0)
+    ax.add_feature(cfeature.COASTLINE, linewidth=0.6, edgecolor="#666666", zorder=3)
+    ax.add_feature(cfeature.BORDERS, linewidth=0.3, edgecolor="#999999", linestyle='--', zorder=3)
+    
+    # Add gridlines for reference
+    gl = ax.gridlines(
+        draw_labels=False,
+        linewidth=0.5,
+        color='gray',
+        alpha=0.3,
+        linestyle='--',
+        zorder=2
+    )
+    gl.xlocator = plt.FixedLocator(range(-180, 181, 30))
+    gl.ylocator = plt.FixedLocator(range(-60, 91, 30))
+
+    # Remove geo border
+    try:
+        ax.spines["geo"].set_visible(False)
+    except Exception:
+        pass
+
+    # Add enhanced title
+    add_enhanced_title(fig, ax, month_name, idx, len(tif_files))
+    
+    # Add statistics panel
+    add_stats_panel(fig, data, month_name, idx, len(tif_files))
+
+    # Max precipitation point with enhanced visibility
+    if max_x is not None and max_y is not None:
+        # Outer glow effect
+        ax.scatter(
+            max_x, max_y,
+            s=200,
+            c='none',
+            edgecolors=DOT_COLOR,
+            linewidths=2,
+            alpha=0.3,
+            transform=ccrs.PlateCarree(),
+            zorder=4
+        )
+        # Main marker
+        ax.scatter(
+            max_x, max_y,
+            s=120,
+            c=DOT_COLOR,
+            edgecolors="white",
+            linewidths=2,
+            transform=ccrs.PlateCarree(),
+            zorder=5,
+            marker='*'
+        )
+        # Label with enhanced styling
+        ax.text(
+            max_x + 8, max_y,
+            f"Peak: {max_value:.1f} mm",
+            color=DOT_COLOR,
+            fontsize=12,
+            fontweight="bold",
+            transform=ccrs.PlateCarree(),
+            bbox=dict(
+                facecolor="white",
+                edgecolor=DOT_COLOR,
+                alpha=0.95,
+                pad=3,
+                boxstyle="round,pad=0.5"
+            ),
+            zorder=6
+        )
+
+    # North arrow
+    add_north_arrow_to_figure(fig, NORTH_ARROW_PATH, xy=(0.92, 0.88), zoom=0.15)
+
+    # Enhanced colorbar
+    cbar = plt.colorbar(
+        im,
+        ax=ax,
+        orientation="vertical",
+        shrink=0.68,
+        pad=0.08,
+        fraction=0.035,
+        extend='max'
+    )
+    cbar.set_label(
+        "Monthly Precipitation (mm)",
+        fontsize=14,
+        fontweight="bold",
+        color=ACCENT_COLOR
+    )
+    cbar.ax.tick_params(labelsize=11, colors=ACCENT_COLOR)
+    
+    # Style colorbar outline
+    cbar.outline.set_edgecolor(ACCENT_COLOR)
+    cbar.outline.set_linewidth(1.5)
+
+    # Add watermark
+    add_watermark(fig)
+
+    # Save frame
+    plt.savefig(temp_png, bbox_inches="tight", dpi=200, facecolor="#f8f8f8")
+    plt.close(fig)
+
+    # Convert to GIF frame
+    with Image.open(temp_png) as img:
+        frame = img.convert("P", palette=Image.ADAPTIVE, colors=256)
+        frames.append(frame.copy())
+
+if os.path.exists(temp_png):
+    os.remove(temp_png)
+
+if not frames:
+    raise ValueError("No frames were created.")
+
+# ==============================
+# SAVE GIF WITH OPTIMIZATION
+# ==============================
+print("Saving enhanced GIF...")
+frames[0].save(
+    OUTPUT_GIF,
+    save_all=True,
+    append_images=frames[1:],
+    duration=FRAME_DURATION,
+    loop=0,
+    optimize=True,  # Enable optimization
+    quality=95
+)
+
+print(f"\n✓ Enhanced GIF saved successfully: {OUTPUT_GIF}")
+print(f"  Total frames: {len(frames)}")
+print(f"  Duration per frame: {FRAME_DURATION}ms")
+print(f"  Total animation time: {len(frames) * FRAME_DURATION / 1000:.1f} seconds")
